@@ -1,8 +1,9 @@
-import asyncio
 import os
 import sys
 import pygame
+import asyncio
 from src.game import Game
+from src.database import init_db
 
 
 def resource_path(relative_path):
@@ -16,6 +17,7 @@ def resource_path(relative_path):
 
 
 async def main():
+    init_db()
     game = Game()
     from src.settings import FPS
     game.running = True
@@ -52,4 +54,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
