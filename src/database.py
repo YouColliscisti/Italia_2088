@@ -1,105 +1,129 @@
 import sqlite3
-import os
-import sys
+from datetime import datetime
+from pathlib import Path
 
-def get_db_path():
-    """
-    Determines the safe path to save the local database.
-    - In the compiled executable (.exe / .dmg): saves in the user's home directory (~) to avoid write permission issues.
-    - In development (VS Code): saves in the project's root directory.
-    """
-    if hasattr(sys, '_MEIPASS'):
-        base_dir = os.path.expanduser("~")
-    else:
-        base_dir = os.path.abspath(".")
-    return os.path.join(base_dir, "italia2088_save.db")
+DB_PATH = Path("italia2088_save.db")
+
+
+def get_connection():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
 
 def init_db():
-    """Initializes the database and creates the required tables if they do not exist."""
-    conn = sqlite3.connect(get_db_path())
-    cursor = conn.cursor()
-    
-    # Table for high scores leaderboard
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS highscores (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            player_name TEXT NOT NULL,
-            operative TEXT,
-            score INTEGER NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    
-    # Table for game progress and settings
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS game_progress (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            unlocked_level INTEGER DEFAULT 1,
-            selected_operative TEXT DEFAULT 'BEATRICE',
-            music_volume REAL DEFAULT 0.8,
-            sfx_volume REAL DEFAULT 0.8
-        )
-    """)
-    
-    # Inserts the default progress row if not already present
-    cursor.execute("INSERT OR IGNORE INTO game_progress (id) VALUES (1)")
-    
-    conn.commit()
-    conn.close()
+    with get_connection() as conn:
+        cursor = conn.cursor()
 
-def save_score(player_name, score, operative="BEATRICE"):
-    """Saves a new score to the leaderboard."""
-    conn = sqlite3.connect(get_db_path())
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO highscores (player_name, operative, score) VALUES (?, ?, ?)",
-        (player_name, operative, score)
-    )
-    conn.commit()
-    conn.close()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS game_progress (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                unlocked_level INTEGER NOT NULL DEFAULT 1,
+                selected_operative TEXT NOT NULL DEFAULT 'BEATRICE',
+                total_matches INTEGER NOT NULL DEFAULT 0,
+                total_launches INTEGER NOT NULL DEFAULT 0,
+                last_stopped_level INTEGER NOT NULL DEFAULT 1,
+                last_outcome TEXT NOT NULL DEFAULT 'NONE',
+                updated_at TEXT NOT NULL
+            )
+        """)
 
-def get_top_scores(limit=5):
-    """Retrieves the highest scores ordered from highest to lowest."""
-    conn = sqlite3.connect(get_db_path())
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT player_name, operative, score FROM highscores ORDER BY score DESC LIMIT ?",
-        (limit,)
-    )
-    results = cursor.fetchall()
-    conn.close()
-    return results
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS session_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                operative TEXT NOT NULL,
+                level_reached INTEGER NOT NULL DEFAULT 1,
+                score INTEGER NOT NULL DEFAULT 0,
+                difficulty TEXT NOT NULL DEFAULT 'Normal',
+                timestamp TEXT NOT NULL
+            )
+        """)
 
-def save_progress(unlocked_level=None, selected_operative=None, music_volume=None, sfx_volume=None):
-    """Updates saved game progress or audio settings."""
-    conn = sqlite3.connect(get_db_path())
-    cursor = conn.cursor()
-    
-    if unlocked_level is not None:
-        cursor.execute("UPDATE game_progress SET unlocked_level = ? WHERE id = 1", (unlocked_level,))
-    if selected_operative is not None:
-        cursor.execute("UPDATE game_progress SET selected_operative = ? WHERE id = 1", (selected_operative,))
-    if music_volume is not None:
-        cursor.execute("UPDATE game_progress SET music_volume = ? WHERE id = 1", (music_volume,))
-    if sfx_volume is not None:
-        cursor.execute("UPDATE game_progress SET sfx_volume = ? WHERE id = 1", (sfx_volume,))
-        
-    conn.commit()
-    conn.close()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS match_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operative TEXT NOT NULL,
+                score INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT NOT NULL,
+                level_reached INTEGER NOT NULL DEFAULT 1,
+                difficulty TEXT NOT NULL DEFAULT 'Normal',
+                played_at TEXT NOT NULL
+            )
+        """)
 
-def load_progress():
-    """Loads saved progress and settings, returning a dictionary."""
-    conn = sqlite3.connect(get_db_path())
-    cursor = conn.cursor()
-    cursor.execute("SELECT unlocked_level, selected_operative, music_volume, sfx_volume FROM game_progress WHERE id = 1")
-    row = cursor.fetchone()
-    conn.close()
-    
-    if row:
-        return {
-            "unlocked_level": row[0],
-            "selected_operative": row[1],
-            "music_volume": row[2],
-            "sfx_volume": row[3]
-        }
-    return None
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS highscores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operative TEXT NOT NULL,
+                score INTEGER NOT NULL,
+                difficulty TEXT NOT NULL DEFAULT 'Normal',
+                achieved_at TEXT NOT NULL
+            )
+        """)
+
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute("""
+            INSERT OR IGNORE INTO game_progress (
+                id, unlocked_level, selected_operative, total_matches,
+                total_launches, last_stopped_level, last_outcome, updated_at
+            )
+            VALUES (1, 1, 'BEATRICE', 0, 0, 1, 'NONE', ?)
+        """, (now,))
+        conn.commit()
+
+
+def record_app_launch(operative="BEATRICE", difficulty="Normal"):
+    """Registra ogni apertura del gioco e incrementa il contatore degli accessi."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE game_progress
+            SET total_launches = total_launches + 1,
+                updated_at = ?
+            WHERE id = 1
+        """, (now,))
+
+        cursor.execute("""
+            INSERT INTO session_logs (event_type, operative, level_reached, score, difficulty, timestamp)
+            VALUES ('APP_OPENED', ?, 1, 0, ?, ?)
+        """, (operative, difficulty, now))
+        conn.commit()
+
+
+def record_match_result(operative, score, outcome, level_reached=1, difficulty="Normal"):
+    """Registra fine partita, livello in cui ti sei fermata, punteggio e aggiorna i progressi."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            INSERT INTO match_history (operative, score, outcome, level_reached, difficulty, played_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (operative, score, outcome, level_reached, difficulty, now))
+
+        cursor.execute("""
+            INSERT INTO session_logs (event_type, operative, level_reached, score, difficulty, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (f"STOPPED_{outcome}", operative, level_reached, score, difficulty, now))
+
+        next_level = level_reached + 1 if outcome in ("WIN", "VICTORY") else level_reached
+        cursor.execute("""
+            UPDATE game_progress
+            SET total_matches = total_matches + 1,
+                selected_operative = ?,
+                unlocked_level = MAX(unlocked_level, ?),
+                last_stopped_level = ?,
+                last_outcome = ?,
+                updated_at = ?
+            WHERE id = 1
+        """, (operative, next_level, level_reached, outcome, now))
+
+        if score > 0:
+            cursor.execute("""
+                INSERT INTO highscores (operative, score, difficulty, achieved_at)
+                VALUES (?, ?, ?, ?)
+            """, (operative, score, difficulty, now))
+
+        conn.commit()

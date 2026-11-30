@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "active": true,
+  "character_id": 4,
+  "difficulty": "Normal",
+  "level": 1,
+  "score": 0,
+  "high_score": 18000,
+  "completed_stories": [
+    1,
+    2
+  ]
+}

@@ -1,4 +1,5 @@
 import pygame
+from src.database import record_app_launch, record_match_result
 from src.music import MusicManager
 from src.backgrounds import DynamicBackground
 from src.level import Level
@@ -9,6 +10,14 @@ from src.settings import (
 )
 from src.ui import UI
 from src.ui_helpers import draw_centered_text, draw_glass_panel
+
+CHARACTER_NAMES = {
+    1: "BEATRICE",
+    2: "OPERATIVE 02",
+    3: "OPERATIVE 03",
+    4: "OPERATIVE 04",
+}
+
 
 class Game:
     def __init__(self):
@@ -24,6 +33,7 @@ class Game:
         self.selected_character = 1
         self.difficulty = "Normal"
         self.level = None
+        self.match_saved = False
         self.running = True
         self.menu_rects = {
             "new": pygame.Rect(320, 260, 320, 54),
@@ -31,6 +41,10 @@ class Game:
             "quit": pygame.Rect(320, 404, 320, 54),
         }
 
+        record_app_launch(
+            operative=CHARACTER_NAMES.get(self.selected_character, "BEATRICE"),
+            difficulty=self.difficulty,
+        )
         self.sound.play_music("assets/music.ogg", volume=0.35)
 
     def run(self):
@@ -38,6 +52,7 @@ class Game:
             dt = min(self.clock.tick(FPS) / 1000.0, 0.05)
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
+                    self._save_current_match_to_db(outcome="APP_CLOSED")
                     self.running = False
                     continue
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_F10:
@@ -97,16 +112,49 @@ class Game:
         elif self.state == "PLAYING" and self.level:
             self.handle_level_result(self.level.handle_event(event))
 
+    def _extract_match_stats(self):
+        score = 0
+        level_reached = 1
+        if self.level:
+            score = getattr(self.level, "score", getattr(self.level, "points", 0))
+            level_reached = getattr(self.level, "level_num", getattr(self.level, "stage", getattr(self.level, "current_level", 1)))
+        if score == 0:
+            saved = self.save_mgr.load_game_data()
+            score = saved.get("score", saved.get("high_score", 0))
+            level_reached = saved.get("level", level_reached)
+        operative = CHARACTER_NAMES.get(self.selected_character, f"CHAR_{self.selected_character}")
+        return operative, int(score or 0), int(level_reached or 1)
+
+    def _save_current_match_to_db(self, outcome="STOPPED"):
+        if self.level is None or self.match_saved:
+            return
+        operative, score, level_reached = self._extract_match_stats()
+        try:
+            record_match_result(
+                operative=operative,
+                score=score,
+                outcome=outcome,
+                level_reached=level_reached,
+                difficulty=self.difficulty,
+            )
+            self.match_saved = True
+        except Exception as exc:
+            print(f"[DB Warning] Impossibile salvare la partita: {exc}")
+
     def handle_level_result(self, result):
-        if result == "MENU":
+        if result in ("MENU", "GAME_OVER", "WIN", "VICTORY"):
+            outcome = result if result in ("GAME_OVER", "WIN", "VICTORY") else "PAUSED_TO_MENU"
+            self._save_current_match_to_db(outcome=outcome)
             self.state = "MENU"
             self.level = None
             self.sound.play_music("assets/music.ogg", volume=0.35)
         elif result == "SELECT_CHARACTER":
+            self._save_current_match_to_db(outcome="SWITCH_CHARACTER")
             self.state = "CHARACTER_SELECT"
             self.level = None
             self.sound.play_music("assets/music.ogg", volume=0.35)
         elif result == "QUIT":
+            self._save_current_match_to_db(outcome="QUIT_FROM_LEVEL")
             self.running = False
 
     def activate_menu(self, action):
@@ -162,6 +210,7 @@ class Game:
     def start_level(self, new_game=True):
         self.sound.stop_music()
         self.sound.play_music("assets/music.ogg", volume=0.45)
+        self.match_saved = False
         self.level = Level(
             self.screen, character_id=self.selected_character, difficulty=self.difficulty,
             new_game=new_game, save_manager=self.save_mgr, sound=self.sound,
